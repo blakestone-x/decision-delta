@@ -84,12 +84,36 @@ To supply a label list separately from your `--deny` rules, pass
 `--labels examples/labels.json` (a UTF-8 JSON array of strings). Without
 `--policy` or `--labels`, any valid label is accepted.
 
+## Check both exports against a reviewed case list
+
+Two exports can omit the same case and still agree with each other. To catch
+that, keep an independently reviewed case list. For example, check in
+`examples/cases.json` alongside the policy and run:
+
+```sh
+python3 decision_delta.py examples/baseline.jsonl examples/candidate.jsonl \
+  --policy examples/policy.json --cases examples/cases.json --json
+```
+
+The case list is a UTF-8 JSON array (at most 64 KiB) of distinct, valid case IDs.
+It cannot be empty. Order doesn't matter. Use the reviewed file, not a list
+generated from either export. Both exports must match the list exactly.
+
+A mismatch on either side fails the gate (exit 1). With `--cases`, JSON adds
+`inventory.baseline` and `inventory.candidate`, each with sorted `missing`
+and `unexpected` ID lists relative to the case list. The top-level `missing`
+and `added` still compare the two exports to each other. Text mode lists any
+inventory mismatches. Invalid inventory files exit 2 with no report.
+
+This checks ID coverage only. It can't verify where the files came from or
+whether the recorded decisions are accurate.
+
 ## Gate behavior
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | Same ID set and no denied changes. Other changes are allowed. |
-| 1 | Missing IDs, added IDs, or at least one denied change. |
+| 0 | Same ID set, no inventory mismatch (if supplied), and no denied changes. |
+| 1 | Missing IDs, added IDs, an inventory mismatch, or at least one denied change. |
 | 2 | Invalid arguments, invalid records, or unreadable file. Error on stderr, no report. |
 
 Repeat `--deny FROM TO` for multiple rules. Use distinct labels and quote

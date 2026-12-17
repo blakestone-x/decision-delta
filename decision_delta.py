@@ -19,14 +19,14 @@ def unique_fields(pairs):
     return record
 
 
-def read_json(path, max_bytes=None):
+def read_json(path, max_bytes=None, kind="file"):
     if max_bytes is None:
         data = path.read_bytes()
     else:
         with path.open("rb") as stream:
             data = stream.read(max_bytes + 1)
         if len(data) > max_bytes:
-            raise ValueError(f"{path}: policy exceeds {max_bytes} bytes")
+            raise ValueError(f"{path}: {kind} exceeds {max_bytes} bytes")
     try:
         return json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields)
     except (ValueError, RecursionError) as exc:
@@ -61,12 +61,22 @@ def checked_rules(rules, where, allowed=None, reject_duplicates=False):
 
 
 def read_policy(path):
-    config = read_json(path, max_bytes=64 * 1024)
+    config = read_json(path, max_bytes=64 * 1024, kind="policy")
     if not isinstance(config, dict) or set(config) != {"labels", "deny"}:
         raise ValueError(f"{path}: expected exactly two fields: labels and deny")
     allowed = checked_labels(config["labels"], f"{path}: labels")
     return allowed, checked_rules(config["deny"], f"{path}: deny", allowed,
                                   reject_duplicates=True)
+
+
+def read_cases(path):
+    values = read_json(path, max_bytes=64 * 1024, kind="case list")
+    if not isinstance(values, list) or not values or not all(map(valid, values)):
+        raise ValueError(f"{path}: expected a nonempty array of printable, trimmed nonempty IDs")
+    cases = set(values)
+    if len(cases) != len(values):
+        raise ValueError(f"{path}: duplicate case ID")
+    return cases
 
 
 def read_run(path, allowed=None):
@@ -91,7 +101,7 @@ def read_run(path, allowed=None):
     return labels
 
 
-def compare(before, after, forbidden):
+def compare(before, after, forbidden, cases=None):
     missing = sorted(before.keys() - after.keys())
     added = sorted(after.keys() - before.keys())
     shared = before.keys() & after.keys()
@@ -106,12 +116,23 @@ def compare(before, after, forbidden):
     ]
     changed = sum(t["count"] for t in transitions)
     failed = bool(missing or added or any(t["blocked"] for t in transitions))
-    return {
+    report = {
         "gate": "fail" if failed else "pass",
         "matched": len(shared), "unchanged": len(shared) - changed,
         "changed": changed, "missing": missing, "added": added,
         "transitions": transitions,
     }
+    if cases is not None:
+        report["inventory"] = {}
+        for side, run in (("baseline", before), ("candidate", after)):
+            mismatches = {
+                "missing": sorted(cases - run.keys()),
+                "unexpected": sorted(run.keys() - cases),
+            }
+            report["inventory"][side] = mismatches
+            if any(mismatches.values()):
+                report["gate"] = "fail"
+    return report
 
 
 def render(report):
@@ -119,6 +140,10 @@ def render(report):
     for kind in ("missing", "added"):
         if report[kind]:
             print(f"{kind}: {json.dumps(report[kind])}")
+    for side, mismatches in report.get("inventory", {}).items():
+        for kind, ids in mismatches.items():
+            if ids:
+                print(f"inventory {side} {kind}: {json.dumps(ids)}")
     for t in report["transitions"]:
         flag = "BLOCK" if t["blocked"] else "allow"
         print(f'{flag} {json.dumps(t["from"])} -> {json.dumps(t["to"])}'
@@ -135,6 +160,8 @@ def main():
                         help="restrict both runs and rules to a JSON array of labels")
     parser.add_argument("--policy", type=Path, action="append", metavar="FILE",
                         help="read both labels and deny rules from a JSON file")
+    parser.add_argument("--cases", type=Path, action="append", metavar="FILE",
+                        help="require both runs to match a JSON array of case IDs")
     parser.add_argument("--json", action="store_true", help="print JSON instead of text")
     args = parser.parse_args()
     if args.policy and (args.labels or args.deny):
@@ -152,8 +179,13 @@ def main():
                 path = args.labels[0]
                 allowed = checked_labels(read_json(path), path)
             forbidden = checked_rules(args.deny, "--deny", allowed)
+        cases = None
+        if args.cases:
+            if len(args.cases) != 1:
+                parser.error("provide --cases only once")
+            cases = read_cases(args.cases[0])
         report = compare(read_run(args.baseline, allowed), read_run(args.candidate, allowed),
-                         forbidden)
+                         forbidden, cases)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if args.json:

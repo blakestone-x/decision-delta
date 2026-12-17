@@ -12,6 +12,7 @@ BASE = ROOT / "examples/baseline.jsonl"
 CAND = ROOT / "examples/candidate.jsonl"
 LABELS = ROOT / "examples/labels.json"
 POLICY = ROOT / "examples/policy.json"
+CASES = ROOT / "examples/cases.json"
 
 
 class DecisionDelta(unittest.TestCase):
@@ -211,3 +212,81 @@ BLOCK "review" -> "accept" (1): ["smudge-02"]
         for flags in [("--labels", LABELS), ("--deny", "review", "accept"), ("--policy", POLICY)]:
             with self.subTest(flags=flags):
                 self.run_cli(2, BASE, CAND, "--policy", POLICY, *flags)
+
+    def test_cases_detect_shared_omission(self):
+        pairs = [(row["id"], row["label"])
+                 for row in map(json.loads, BASE.read_text(encoding="utf-8").splitlines())
+                 if row["id"] != "blank-04"]
+        trimmed = self.write("trimmed", pairs)
+        flags = ("--policy", POLICY, "--json")
+        before = json.loads(self.run_cli(0, trimmed, trimmed, *flags).stdout)
+        after = json.loads(self.run_cli(1, trimmed, trimmed, *flags, "--cases", CASES).stdout)
+        self.assertEqual(after.pop("inventory"), {
+            side: {"missing": ["blank-04"], "unexpected": []}
+            for side in ("baseline", "candidate")
+        })
+        self.assertEqual(after.pop("gate"), "fail")
+        self.assertEqual(before.pop("gate"), "pass")
+        self.assertEqual(before, after)
+
+    def test_cases_detect_extras_and_disjoint_mismatches_per_side(self):
+        a = self.write("a", [("a", "accept"), ("z", "review"), ("c", "review")])
+        b = self.write("b", [("b", "accept"), ("y", "review"), ("z", "review")])
+        cases = self.folder / "inventory.json"
+        cases.write_text('["b","a"]', encoding="utf-8")
+        flags = ("--cases", cases)
+        data = json.loads(self.run_cli(1, a, b, *flags, "--json").stdout)
+        self.assertEqual(data["inventory"], {
+            "baseline": {"missing": ["b"], "unexpected": ["c", "z"]},
+            "candidate": {"missing": ["a"], "unexpected": ["y", "z"]},
+        })
+        self.assertEqual(data["missing"], ["a", "c"])
+        self.assertEqual(data["added"], ["b", "y"])
+        text = self.run_cli(1, a, b, *flags).stdout
+        self.assertIn('inventory baseline unexpected: ["c", "z"]', text)
+        self.assertIn('inventory candidate missing: ["a"]', text)
+
+    def test_cases_detect_shared_extra_even_with_all_expected_cases(self):
+        path = self.folder / "extra.jsonl"
+        path.write_bytes(BASE.read_bytes() + b'{"id":"outside","label":"accept"}\n')
+        self.run_cli(0, path, path)
+        data = json.loads(self.run_cli(1, path, path, "--cases", CASES, "--json").stdout)
+        self.assertEqual(data["inventory"], {
+            side: {"missing": [], "unexpected": ["outside"]}
+            for side in ("baseline", "candidate")
+        })
+        self.assertEqual(data["missing"], [])
+        self.assertEqual(data["added"], [])
+
+    def test_complete_inventory_preserves_comparison_and_gate(self):
+        for candidate, code in [(BASE, 0), (CAND, 1)]:
+            with self.subTest(candidate=candidate):
+                args = (BASE, candidate, "--policy", POLICY, "--json")
+                legacy = json.loads(self.run_cli(code, *args).stdout)
+                with_cases = json.loads(self.run_cli(code, *args, "--cases", CASES).stdout)
+                self.assertEqual(with_cases.pop("inventory"), {
+                    side: {"missing": [], "unexpected": []}
+                    for side in ("baseline", "candidate")
+                })
+                self.assertEqual(with_cases, legacy)
+
+    def test_cases_invalid_or_repeated_file(self):
+        path = self.folder / "cases"
+        for content in (b"", b"\xff", b"{}", b"[]", b'["a","a"]', b'[" a"]',
+                        b'["a",true]', b'[""]', b'["a",[]]'):
+            with self.subTest(content=content):
+                path.write_bytes(content)
+                self.run_cli(2, BASE, BASE, "--cases", path, "--json")
+        err = self.run_cli(2, BASE, BASE, "--cases", CASES, "--cases", CASES).stderr
+        self.assertIn("provide --cases only once", err)
+        self.run_cli(2, BASE, BASE, "--cases", self.folder / "missing")
+
+    def test_case_list_limit(self):
+        path = self.folder / "cases"
+        limit = 64 * 1024
+        content = CASES.read_bytes().ljust(limit)
+        path.write_bytes(content)
+        self.run_cli(0, BASE, BASE, "--cases", path)
+        path.write_bytes(content + b" ")
+        err = self.run_cli(2, BASE, BASE, "--cases", path).stderr
+        self.assertIn("case list exceeds 65536 bytes", err)
