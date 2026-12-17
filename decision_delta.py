@@ -140,19 +140,39 @@ def compare(before, after, forbidden, cases=None):
     return report
 
 
-def render(report):
-    print("{gate} | matched {matched} | unchanged {unchanged} | changed {changed}".format(**report))
+def counts_report(report):
+    summary = dict(report)
     for kind in ("missing", "added"):
-        if report[kind]:
-            print(f"{kind}: {json.dumps(report[kind])}")
+        summary[kind + "_count"] = len(summary.pop(kind))
+    if "inventory" in report:
+        summary["inventory"] = {
+            side: {kind + "_count": len(ids) for kind, ids in mismatches.items()}
+            for side, mismatches in report["inventory"].items()
+        }
+    summary["transitions"] = [
+        {key: value for key, value in transition.items() if key != "ids"}
+        for transition in report["transitions"]
+    ]
+    return summary
+
+
+def render(report, counts_only=False):
+    print("{gate} | matched {matched} | unchanged {unchanged} | changed {changed}".format(**report))
+
+    def coverage(section, kind, values):
+        value = values[kind + "_count" if counts_only else kind]
+        if value:
+            print(f"{section}{kind}: {json.dumps(value)}")
+
+    for kind in ("missing", "added"):
+        coverage("", kind, report)
     for side, mismatches in report.get("inventory", {}).items():
-        for kind, ids in mismatches.items():
-            if ids:
-                print(f"inventory {side} {kind}: {json.dumps(ids)}")
+        for kind in ("missing", "unexpected"):
+            coverage(f"inventory {side} ", kind, mismatches)
     for t in report["transitions"]:
         flag = "BLOCK" if t["blocked"] else "allow"
-        print(f'{flag} {json.dumps(t["from"])} -> {json.dumps(t["to"])}'
-              f' ({t["count"]}): {json.dumps(t["ids"])}')
+        line = f'{flag} {json.dumps(t["from"])} -> {json.dumps(t["to"])} ({t["count"]})'
+        print(line if counts_only else f'{line}: {json.dumps(t["ids"])}')
 
 
 def main():
@@ -168,6 +188,7 @@ def main():
     parser.add_argument("--cases", type=Path, action="append", metavar="FILE",
                         help="require both runs to match a JSON array of case IDs")
     parser.add_argument("--json", action="store_true", help="print JSON instead of text")
+    parser.add_argument("--counts-only", action="store_true", help="report counts without case IDs")
     parser.add_argument("--audit", action="store_true",
                         help="include input SHA-256 digests and explicit deny rules in JSON")
     args = parser.parse_args()
@@ -212,10 +233,12 @@ def main():
             "sha256": {role: digest.hexdigest() for role, digest in digests.items()},
             "cli_deny": sorted(forbidden) if not args.policy else [],
         }
+    if args.counts_only:
+        report = counts_report(report)
     if args.json:
         print(json.dumps(report, sort_keys=True))
     else:
-        render(report)
+        render(report, counts_only=args.counts_only)
     return int(report["gate"] == "fail")
 
 

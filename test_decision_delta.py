@@ -341,3 +341,44 @@ BLOCK "review" -> "accept" (1): ["smudge-02"]
         invalid.write_bytes(b"")
         self.run_cli(2, BASE, BASE, "--json", "--audit", "--cases", invalid)
         self.run_cli(2, BASE, invalid, "--json", "--audit")
+
+    def test_counts_only_retains_gate_and_all_coverage_without_case_ids(self):
+        baseline = self.write("a", [("id-changed", "review"), ("id-missing", "accept")])
+        candidate = self.write("b", [("id-changed", "accept"), ("id-added", "review")])
+        cases = self.folder / "list"
+        cases.write_text('["id-changed", "id-missing"]', encoding="utf-8")
+        flags = ("--policy", POLICY, "--cases", cases)
+        detailed = self.run_cli(1, baseline, candidate, *flags, "--json").stdout
+        for case_id in ("id-changed", "id-missing", "id-added"):
+            self.assertIn(case_id, detailed)
+        summary = self.run_cli(1, baseline, candidate, *flags, "--json", "--counts-only").stdout
+        self.assertEqual(json.loads(summary), {
+            "gate": "fail", "matched": 1, "unchanged": 0, "changed": 1,
+            "missing_count": 1, "added_count": 1,
+            "inventory": {
+                "baseline": {"missing_count": 0, "unexpected_count": 0},
+                "candidate": {"missing_count": 1, "unexpected_count": 1},
+            },
+            "transitions": [{"from": "review", "to": "accept", "blocked": True, "count": 1}],
+        })
+        text = self.run_cli(1, baseline, candidate, *flags, "--counts-only").stdout
+        self.assertEqual(text, 'fail | matched 1 | unchanged 0 | changed 1\n'
+                               'missing: 1\nadded: 1\n'
+                               'inventory candidate missing: 1\ninventory candidate unexpected: 1\n'
+                               'BLOCK "review" -> "accept" (1)\n')
+
+    def test_counts_only_works_with_audit_and_pass(self):
+        flags = ("--json", "--audit", "--policy", POLICY)
+        ordinary = json.loads(self.run_cli(0, BASE, BASE, *flags).stdout)
+        summary = json.loads(self.run_cli(0, BASE, BASE, *flags, "--counts-only").stdout)
+        self.assertEqual(summary.pop("audit"), ordinary["audit"])
+        self.assertEqual(summary["missing_count"], 0)
+        self.assertEqual(summary["added_count"], 0)
+        self.assertEqual(summary["transitions"], [])
+        self.assertNotIn("inventory", summary)
+
+    def test_counts_only_does_not_allow_invalid_runs(self):
+        bad = self.folder / "invalid"
+        bad.write_text('{"id":"one"}', encoding="utf-8")
+        self.run_cli(2, BASE, bad, "--counts-only")
+        self.run_cli(2, BASE, bad, "--json", "--counts-only")

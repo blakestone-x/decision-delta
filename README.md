@@ -129,6 +129,25 @@ sort lexically. Both runs must fit in memory.
 A pass doesn't establish accuracy. This checks decision changes against your
 policy, not against ground truth.
 
+## Report counts without case IDs
+
+If logs should not contain case IDs, add `--counts-only`. It works in text and
+JSON and leaves the comparison and exit code unchanged:
+
+```sh
+python3 decision_delta.py examples/baseline.jsonl examples/candidate.jsonl \
+  --policy examples/policy.json --cases examples/cases.json --counts-only
+```
+
+JSON replaces the `missing` and `added` arrays with `missing_count` and
+`added_count`, and inventory arrays (if present) with `missing_count` and
+`unexpected_count` on each side. Transitions keep their labels, count and blocked
+flag, but omit the `ids` array. Text shows counts instead of populated ID lists.
+
+This omits IDs from report fields only. It does not remove sensitive labels,
+paths from error messages, or audit fingerprints (if requested). Review what
+you log separately.
+
 ## Record which inputs were reviewed
 
 Two comparisons can yield identical verdicts and transition lists even when the
