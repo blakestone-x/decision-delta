@@ -129,6 +129,33 @@ sort lexically. Both runs must fit in memory.
 A pass doesn't establish accuracy. This checks decision changes against your
 policy, not against ground truth.
 
+## Record which inputs were reviewed
+
+Two comparisons can yield identical verdicts and transition lists even when the
+unchanged decisions came from different exports. Add `--audit` to a JSON
+comparison to tell which bytes produced the report:
+
+```sh
+python3 decision_delta.py examples/baseline.jsonl examples/candidate.jsonl \
+  --policy examples/policy.json --cases examples/cases.json --json --audit
+```
+
+The additional `audit` object contains:
+
+- `schema`: `decision-delta/audit-v1`.
+- `sha256`: lowercase hex digests of the exact bytes read and parsed, keyed by
+  role. `baseline` and `candidate` are always present. `policy`, `labels`, and
+  `cases` appear only when those files were supplied. Omitted inputs have no
+  entry; an empty file is still an error.
+- `cli_deny`: the distinct, lexically sorted directional pairs supplied via
+  `--deny`. Rules from `--policy` are accounted for by that file's digest instead.
+
+File names and paths are not included. Whitespace, line-ending or row-order
+changes alter the digest even if the verdict stays the same. The audit object
+does not alter exit codes or gate policy. Keep the files and a trusted copy of
+the JSON if you want to re-run a review and compare digests. These are
+fingerprints, not proof of who ran the comparison or where the files came from.
+
 ## Tests
 
 ```sh

@@ -1,5 +1,6 @@
 """Black-box tests: each assertion exercises the shipped CLI in a subprocess."""
 
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -290,3 +291,53 @@ BLOCK "review" -> "accept" (1): ["smudge-02"]
         path.write_bytes(content + b" ")
         err = self.run_cli(2, BASE, BASE, "--cases", path).stderr
         self.assertIn("case list exceeds 65536 bytes", err)
+
+    def test_audit_identifies_exact_inputs_without_changing_gate(self):
+        copy = self.folder / "different-name.jsonl"
+        copy.write_bytes(CAND.read_bytes())
+        flags = ("--policy", POLICY, "--cases", CASES, "--json")
+        plain = self.run_cli(1, BASE, CAND, *flags).stdout
+        audited = self.run_cli(1, BASE, CAND, *flags, "--audit").stdout
+        self.assertEqual(audited, self.run_cli(1, BASE, copy, *flags, "--audit").stdout)
+        report = json.loads(audited)
+        audit = report.pop("audit")
+        self.assertEqual(report, json.loads(plain))
+        self.assertEqual(audit, {
+            "schema": "decision-delta/audit-v1",
+            "sha256": {
+                role: hashlib.sha256(path.read_bytes()).hexdigest()
+                for role, path in {"baseline": BASE, "candidate": CAND,
+                                   "policy": POLICY, "cases": CASES}.items()
+            },
+            "cli_deny": [],
+        })
+        self.assertNotIn(str(BASE), audited)
+        # A valid line-ending change is still an exact-byte substitution.
+        copy.write_bytes(CAND.read_bytes().replace(b"\n", b"\r\n"))
+        self.assertEqual(plain, self.run_cli(1, BASE, copy, *flags).stdout)
+        more = json.loads(self.run_cli(1, BASE, copy, *flags, "--audit").stdout)
+        self.assertNotEqual(audit["sha256"]["candidate"], more["audit"]["sha256"]["candidate"])
+        self.assertEqual(more["audit"]["sha256"]["candidate"],
+                         hashlib.sha256(copy.read_bytes()).hexdigest())
+
+    def test_audit_distinguishes_exports_with_the_same_pass_summary(self):
+        a = self.write("a", [("case", "accept")])
+        b = self.write("b", [("case", "review")])
+        self.assertEqual(self.run_cli(0, a, a, "--json").stdout,
+                         self.run_cli(0, b, b, "--json").stdout)
+        modes = ("--json", "--audit", "--labels", LABELS, "--deny", "review", "accept",
+                 "--deny", "accept", "review")
+        aa = json.loads(self.run_cli(0, a, a, *modes).stdout)["audit"]
+        bb = json.loads(self.run_cli(0, b, b, *modes).stdout)["audit"]
+        self.assertNotEqual(aa["sha256"]["candidate"], bb["sha256"]["candidate"])
+        self.assertEqual(aa["sha256"]["candidate"], aa["sha256"]["baseline"])
+        self.assertEqual(set(aa["sha256"]), {"baseline", "candidate", "labels"})
+        self.assertEqual(aa["cli_deny"], [["accept","review"], ["review","accept"]])
+        self.assertEqual(aa["sha256"]["labels"], hashlib.sha256(LABELS.read_bytes()).hexdigest())
+
+    def test_audit_rejects_text_mode_and_keeps_invalid_output_empty(self):
+        self.assertIn("--audit requires --json", self.run_cli(2, BASE, BASE, "--audit").stderr)
+        invalid = self.folder / "invalid"
+        invalid.write_bytes(b"")
+        self.run_cli(2, BASE, BASE, "--json", "--audit", "--cases", invalid)
+        self.run_cli(2, BASE, invalid, "--json", "--audit")

@@ -4,6 +4,7 @@ import argparse
 import json
 import sys
 from collections import defaultdict
+from hashlib import sha256
 from pathlib import Path
 
 
@@ -19,7 +20,7 @@ def unique_fields(pairs):
     return record
 
 
-def read_json(path, max_bytes=None, kind="file"):
+def read_json(path, max_bytes=None, kind="file", digest=None):
     if max_bytes is None:
         data = path.read_bytes()
     else:
@@ -27,6 +28,8 @@ def read_json(path, max_bytes=None, kind="file"):
             data = stream.read(max_bytes + 1)
         if len(data) > max_bytes:
             raise ValueError(f"{path}: {kind} exceeds {max_bytes} bytes")
+    if digest is not None:
+        digest.update(data)
     try:
         return json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields)
     except (ValueError, RecursionError) as exc:
@@ -60,8 +63,8 @@ def checked_rules(rules, where, allowed=None, reject_duplicates=False):
     return forbidden
 
 
-def read_policy(path):
-    config = read_json(path, max_bytes=64 * 1024, kind="policy")
+def read_policy(path, digest=None):
+    config = read_json(path, max_bytes=64 * 1024, kind="policy", digest=digest)
     if not isinstance(config, dict) or set(config) != {"labels", "deny"}:
         raise ValueError(f"{path}: expected exactly two fields: labels and deny")
     allowed = checked_labels(config["labels"], f"{path}: labels")
@@ -69,8 +72,8 @@ def read_policy(path):
                                   reject_duplicates=True)
 
 
-def read_cases(path):
-    values = read_json(path, max_bytes=64 * 1024, kind="case list")
+def read_cases(path, digest=None):
+    values = read_json(path, max_bytes=64 * 1024, kind="case list", digest=digest)
     if not isinstance(values, list) or not values or not all(map(valid, values)):
         raise ValueError(f"{path}: expected a nonempty array of printable, trimmed nonempty IDs")
     cases = set(values)
@@ -79,10 +82,12 @@ def read_cases(path):
     return cases
 
 
-def read_run(path, allowed=None):
+def read_run(path, allowed=None, digest=None):
     labels = {}
     with path.open("rb") as stream:
         for n, line in enumerate(stream, 1):
+            if digest is not None:
+                digest.update(line)
             where = f"{path}:{n}"
             try:
                 row = json.loads(line.decode("utf-8"), object_pairs_hook=unique_fields)
@@ -163,31 +168,50 @@ def main():
     parser.add_argument("--cases", type=Path, action="append", metavar="FILE",
                         help="require both runs to match a JSON array of case IDs")
     parser.add_argument("--json", action="store_true", help="print JSON instead of text")
+    parser.add_argument("--audit", action="store_true",
+                        help="include input SHA-256 digests and explicit deny rules in JSON")
     args = parser.parse_args()
+    if args.audit and not args.json:
+        parser.error("--audit requires --json")
     if args.policy and (args.labels or args.deny):
         parser.error("--policy cannot be combined with --labels or --deny")
+    digests = {}
+
+    def digest_for(role):
+        if not args.audit:
+            return None
+        digests[role] = sha256()
+        return digests[role]
+
     try:
         if args.policy:
             if len(args.policy) != 1:
                 parser.error("provide --policy only once")
-            allowed, forbidden = read_policy(args.policy[0])
+            allowed, forbidden = read_policy(args.policy[0], digest_for("policy"))
         else:
             allowed = None
             if args.labels:
                 if len(args.labels) != 1:
                     parser.error("provide --labels only once")
                 path = args.labels[0]
-                allowed = checked_labels(read_json(path), path)
+                allowed = checked_labels(read_json(path, digest=digest_for("labels")), path)
             forbidden = checked_rules(args.deny, "--deny", allowed)
         cases = None
         if args.cases:
             if len(args.cases) != 1:
                 parser.error("provide --cases only once")
-            cases = read_cases(args.cases[0])
-        report = compare(read_run(args.baseline, allowed), read_run(args.candidate, allowed),
-                         forbidden, cases)
+            cases = read_cases(args.cases[0], digest_for("cases"))
+        before = read_run(args.baseline, allowed, digest_for("baseline"))
+        after = read_run(args.candidate, allowed, digest_for("candidate"))
+        report = compare(before, after, forbidden, cases)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
+    if args.audit:
+        report["audit"] = {
+            "schema": "decision-delta/audit-v1",
+            "sha256": {role: digest.hexdigest() for role, digest in digests.items()},
+            "cli_deny": sorted(forbidden) if not args.policy else [],
+        }
     if args.json:
         print(json.dumps(report, sort_keys=True))
     else:
