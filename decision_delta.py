@@ -19,7 +19,20 @@ def unique_fields(pairs):
     return record
 
 
-def read_run(path):
+def read_labels(path):
+    try:
+        values = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, RecursionError) as exc:
+        raise ValueError(f"{path}: invalid UTF-8 JSON") from exc
+    if not isinstance(values, list) or not values or not all(map(valid, values)):
+        raise ValueError(f"{path}: expected a nonempty array of printable, trimmed nonempty labels")
+    allowed = set(values)
+    if len(allowed) != len(values):
+        raise ValueError(f"{path}: duplicate label")
+    return allowed
+
+
+def read_run(path, allowed=None):
     labels = {}
     with path.open("rb") as stream:
         for n, line in enumerate(stream, 1):
@@ -31,6 +44,8 @@ def read_run(path):
             if (not isinstance(row, dict) or set(row) != {"id", "label"}
                     or not all(map(valid, row.values()))):
                 raise ValueError(f"{where}: expected printable, trimmed nonempty strings: id, label")
+            if allowed is not None and row["label"] not in allowed:
+                raise ValueError(f"{where}: label not listed in --labels")
             if row["id"] in labels:
                 raise ValueError(f"{where}: duplicate id")
             labels[row["id"]] = row["label"]
@@ -79,6 +94,8 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--deny", nargs=2, action="append", default=[], metavar=("FROM", "TO"),
                         help="fail on this directed change (repeatable)")
+    parser.add_argument("--labels", type=Path, action="append", metavar="FILE",
+                        help="restrict both runs and rules to a JSON array of labels")
     parser.add_argument("--json", action="store_true", help="print JSON instead of text")
     args = parser.parse_args()
     forbidden = set()
@@ -87,7 +104,16 @@ def main():
             parser.error("--deny requires two distinct, printable, trimmed nonempty labels")
         forbidden.add((a, b))
     try:
-        report = compare(read_run(args.baseline), read_run(args.candidate), forbidden)
+        allowed = None
+        if args.labels:
+            if len(args.labels) != 1:
+                parser.error("provide --labels only once")
+            allowed = read_labels(args.labels[0])
+            for n, (a, b) in enumerate(args.deny, 1):
+                if a not in allowed or b not in allowed:
+                    parser.error(f"--deny rule {n}: label not listed in --labels")
+        report = compare(read_run(args.baseline, allowed), read_run(args.candidate, allowed),
+                         forbidden)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if args.json:

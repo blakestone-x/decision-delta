@@ -45,6 +45,26 @@ One UTF-8 JSON object per line, with exactly these fields:
 - Use opaque IDs. Reports include changed, missing and added IDs and changed
   labels, so keep stdout private when working with sensitive records.
 
+## Freeze the label set in CI
+
+A rule denying `review` → `accept` won't catch `review` → `accpet`. To make
+that typo an input error, check a label list into version control alongside
+your baseline. Use the reviewed list, not one generated from the candidate.
+
+`examples/labels.json` contains `["accept", "review"]`. Run this as a CI step
+that stops on any nonzero exit (the example still exits 1):
+
+```sh
+python3 decision_delta.py examples/baseline.jsonl examples/candidate.jsonl \
+  --labels examples/labels.json --deny review accept --json
+```
+
+Supply `--labels` once with a nonempty UTF-8 JSON array of distinct strings.
+The input label rules apply. Every label in either run and both ends of every
+`--deny` rule must be listed, even for unchanged or unmatched rows and unused
+rules. Unknown labels or an invalid list exit 2 with no report. Listed labels
+need not appear in a run. Without `--labels`, any valid label is still accepted.
+
 ## Gate behavior
 
 | Exit | Meaning |

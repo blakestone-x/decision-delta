@@ -10,6 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent
 BASE = ROOT / "examples/baseline.jsonl"
 CAND = ROOT / "examples/candidate.jsonl"
+LABELS = ROOT / "examples/labels.json"
 
 
 class DecisionDelta(unittest.TestCase):
@@ -110,3 +111,47 @@ BLOCK "review" -> "accept" (1): ["smudge-02"]
 
     def test_invalid_rule(self):
         self.run_cli(2, BASE, CAND, "--deny", "review", "review")
+
+    def test_frozen_demo_matches_original(self):
+        for args, code in [((), 0), (("--deny", "review", "accept"), 1)]:
+            legacy = self.run_cli(code, BASE, CAND, *args, "--json")
+            frozen = self.run_cli(code, BASE, CAND, *args, "--json", "--labels", LABELS)
+            self.assertEqual(frozen.stdout, legacy.stdout)
+
+    def test_unknown_label_is_invalid_even_on_unmatched_or_unchanged_rows(self):
+        good = self.write("good", [("case", "review")])
+        typo = self.write("typo", [("case", "accpet")])
+        extra = self.write("extra", [("case", "review"), ("private-id", "Accept")])
+        rule = ("--deny", "review", "accept")
+        self.run_cli(0, good, typo, *rule)
+        for a, b, where in [(good, typo, "typo:1"), (typo, typo, "typo:1"),
+                            (extra, good, "extra:2"), (good, extra, "extra:2")]:
+            with self.subTest(a=a, b=b):
+                err = self.run_cli(2, a, b, *rule, "--labels", LABELS, "--json").stderr
+                self.assertIn(where + ": label not listed", err)
+                self.assertNotIn("private-id", err)
+                self.assertNotIn("accpet", err)
+
+    def test_frozen_rule_endpoints(self):
+        for a, b in [("Review", "accept"), ("review", "accpet")]:
+            err = self.run_cli(2, BASE, BASE, "--deny", "review", "accept",
+                               "--deny", a, b, "--labels", LABELS).stderr
+            self.assertIn("--deny rule 2", err)
+
+    def test_unused_and_multiword_labels(self):
+        labels = self.folder / "labels"
+        labels.write_text('["α", "manual review", "unused"]', encoding="utf-8")
+        a = self.write("a", [("x", "α")])
+        b = self.write("b", [("x", "manual review")])
+        self.run_cli(0, a, b, "--labels", labels, "--deny", "unused", "α")
+
+    def test_invalid_labels_file(self):
+        bad = self.folder / "bad"
+        self.run_cli(2, BASE, CAND, "--labels", bad)
+        self.run_cli(2, BASE, CAND, "--labels", LABELS, "--labels", LABELS)
+        for content in (b"", b"\\xff", b"{}", b'"accept"', b"[]", b'["accept","review","review"]',
+                        b'["accept","review",""]', b'["accept","review"," x"]',
+                        b'["accept","review",[]]', b'["accept","review",true]'):
+            with self.subTest(content=content):
+                bad.write_bytes(content)
+                self.run_cli(2, BASE, CAND, "--labels", bad, "--json")
