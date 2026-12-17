@@ -1,0 +1,4 @@
+{
+  "labels": ["accept", "review"],
+  "deny": [["review", "accept"]]
+}

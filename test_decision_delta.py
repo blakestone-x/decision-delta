@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parent
 BASE = ROOT / "examples/baseline.jsonl"
 CAND = ROOT / "examples/candidate.jsonl"
 LABELS = ROOT / "examples/labels.json"
+POLICY = ROOT / "examples/policy.json"
 
 
 class DecisionDelta(unittest.TestCase):
@@ -155,3 +156,58 @@ BLOCK "review" -> "accept" (1): ["smudge-02"]
             with self.subTest(content=content):
                 bad.write_bytes(content)
                 self.run_cli(2, BASE, CAND, "--labels", bad, "--json")
+
+    def test_policy_fails_demo_and_passes_same_baseline(self):
+        for candidate, code in [(CAND, 1), (BASE, 0)]:
+            with self.subTest(candidate=candidate):
+                expected = self.run_cli(code, BASE, candidate, "--json", "--labels",
+                                        LABELS, "--deny", "review", "accept")
+                with_policy = self.run_cli(code, BASE, candidate, "--json", "--policy", POLICY)
+                self.assertEqual(with_policy.stdout, expected.stdout)
+
+    def test_policy_rejects_typo_but_accepts_explicit_empty_denies(self):
+        path = self.folder / "policy.json"
+        path.write_text('{"labels":["accept","review"],"deny":[]}', encoding="utf-8")
+        self.run_cli(0, BASE, CAND, "--policy", path)
+        typo = self.write("typo", [("case", "accpet")])
+        err = self.run_cli(2, BASE, typo, "--policy", path).stderr
+        self.assertIn("typo:1: label not listed", err)
+
+    def test_policy_accepts_label_that_collides_with_options(self):
+        path = self.folder / "policy.json"
+        path.write_text('{"labels":["--json","review"],"deny":[["review","--json"]]}',
+                        encoding="utf-8")
+        a = self.write("a", [("case", "review")])
+        b = self.write("b", [("case", "--json")])
+        self.run_cli(1, a, b, "--policy", path, "--json")
+        self.run_cli(0, b, a, "--policy", path)
+
+    def test_invalid_policy(self):
+        path = self.folder / "policy.json"
+        for content in (
+            b"", b"\xff", b"{}", b"[]", b'{"labels":["x"]}', b'{"labels":["x"],"denies":[]}',
+            b'{"labels":["x"],"deny":[],"extra":1}', b'{"labels":["x"],"deny":[],"deny":[]}',
+            b'{"labels":["x","x"],"deny":[]}', b'{"labels":["x"],"deny":null}',
+            b'{"labels":["x","y"],"deny":["xy"]}', b'{"labels":["x","y"],"deny":[["x","x"]]}',
+            b'{"labels":["x","y"],"deny":[["X","y"]]}',
+            b'{"labels":["x","y"],"deny":[["x",["y"]]]}',
+            b'{"labels":["x","y"],"deny":[["x","y"],["x","y"]]}',
+        ):
+            with self.subTest(content=content):
+                path.write_bytes(content)
+                self.run_cli(2, BASE, CAND, "--policy", path, "--json")
+        self.run_cli(2, BASE, CAND, "--policy", self.folder / "missing")
+
+    def test_policy_limit(self):
+        path = self.folder / "policy.json"
+        content = POLICY.read_bytes().ljust(64 * 1024)
+        path.write_bytes(content)
+        self.run_cli(1, BASE, CAND, "--policy", path)
+        path.write_bytes(content + b" ")
+        err = self.run_cli(2, BASE, CAND, "--policy", path).stderr
+        self.assertIn("policy exceeds 65536 bytes", err)
+
+    def test_policy_cannot_mix_with_legacy_flags_or_repeat(self):
+        for flags in [("--labels", LABELS), ("--deny", "review", "accept"), ("--policy", POLICY)]:
+            with self.subTest(flags=flags):
+                self.run_cli(2, BASE, CAND, "--policy", POLICY, *flags)

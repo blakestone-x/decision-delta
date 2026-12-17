@@ -19,17 +19,54 @@ def unique_fields(pairs):
     return record
 
 
-def read_labels(path):
+def read_json(path, max_bytes=None):
+    if max_bytes is None:
+        data = path.read_bytes()
+    else:
+        with path.open("rb") as stream:
+            data = stream.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError(f"{path}: policy exceeds {max_bytes} bytes")
     try:
-        values = json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields)
     except (ValueError, RecursionError) as exc:
-        raise ValueError(f"{path}: invalid UTF-8 JSON") from exc
+        raise ValueError(f"{path}: invalid UTF-8 JSON or duplicate field") from exc
+
+
+def checked_labels(values, where):
     if not isinstance(values, list) or not values or not all(map(valid, values)):
-        raise ValueError(f"{path}: expected a nonempty array of printable, trimmed nonempty labels")
+        raise ValueError(f"{where}: expected a nonempty array of printable, trimmed nonempty labels")
     allowed = set(values)
     if len(allowed) != len(values):
-        raise ValueError(f"{path}: duplicate label")
+        raise ValueError(f"{where}: duplicate label")
     return allowed
+
+
+def checked_rules(rules, where, allowed=None, reject_duplicates=False):
+    if not isinstance(rules, list):
+        raise ValueError(f"{where}: expected an array of directed label pairs")
+    forbidden = set()
+    for n, pair in enumerate(rules, 1):
+        rule = f"{where} rule {n}"
+        if (not isinstance(pair, list) or len(pair) != 2
+                or not all(map(valid, pair)) or pair[0] == pair[1]):
+            raise ValueError(f"{rule}: requires two distinct, printable, trimmed nonempty labels")
+        if allowed is not None and not all(label in allowed for label in pair):
+            raise ValueError(f"{rule}: label not listed in the vocabulary")
+        key = tuple(pair)
+        if reject_duplicates and key in forbidden:
+            raise ValueError(f"{rule}: duplicate directed rule")
+        forbidden.add(key)
+    return forbidden
+
+
+def read_policy(path):
+    config = read_json(path, max_bytes=64 * 1024)
+    if not isinstance(config, dict) or set(config) != {"labels", "deny"}:
+        raise ValueError(f"{path}: expected exactly two fields: labels and deny")
+    allowed = checked_labels(config["labels"], f"{path}: labels")
+    return allowed, checked_rules(config["deny"], f"{path}: deny", allowed,
+                                  reject_duplicates=True)
 
 
 def read_run(path, allowed=None):
@@ -45,7 +82,7 @@ def read_run(path, allowed=None):
                     or not all(map(valid, row.values()))):
                 raise ValueError(f"{where}: expected printable, trimmed nonempty strings: id, label")
             if allowed is not None and row["label"] not in allowed:
-                raise ValueError(f"{where}: label not listed in --labels")
+                raise ValueError(f"{where}: label not listed in the vocabulary")
             if row["id"] in labels:
                 raise ValueError(f"{where}: duplicate id")
             labels[row["id"]] = row["label"]
@@ -96,22 +133,25 @@ def main():
                         help="fail on this directed change (repeatable)")
     parser.add_argument("--labels", type=Path, action="append", metavar="FILE",
                         help="restrict both runs and rules to a JSON array of labels")
+    parser.add_argument("--policy", type=Path, action="append", metavar="FILE",
+                        help="read both labels and deny rules from a JSON file")
     parser.add_argument("--json", action="store_true", help="print JSON instead of text")
     args = parser.parse_args()
-    forbidden = set()
-    for a, b in args.deny:
-        if not valid(a) or not valid(b) or a == b:
-            parser.error("--deny requires two distinct, printable, trimmed nonempty labels")
-        forbidden.add((a, b))
+    if args.policy and (args.labels or args.deny):
+        parser.error("--policy cannot be combined with --labels or --deny")
     try:
-        allowed = None
-        if args.labels:
-            if len(args.labels) != 1:
-                parser.error("provide --labels only once")
-            allowed = read_labels(args.labels[0])
-            for n, (a, b) in enumerate(args.deny, 1):
-                if a not in allowed or b not in allowed:
-                    parser.error(f"--deny rule {n}: label not listed in --labels")
+        if args.policy:
+            if len(args.policy) != 1:
+                parser.error("provide --policy only once")
+            allowed, forbidden = read_policy(args.policy[0])
+        else:
+            allowed = None
+            if args.labels:
+                if len(args.labels) != 1:
+                    parser.error("provide --labels only once")
+                path = args.labels[0]
+                allowed = checked_labels(read_json(path), path)
+            forbidden = checked_rules(args.deny, "--deny", allowed)
         report = compare(read_run(args.baseline, allowed), read_run(args.candidate, allowed),
                          forbidden)
     except (OSError, ValueError) as exc:

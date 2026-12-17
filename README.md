@@ -45,25 +45,44 @@ One UTF-8 JSON object per line, with exactly these fields:
 - Use opaque IDs. Reports include changed, missing and added IDs and changed
   labels, so keep stdout private when working with sensitive records.
 
-## Freeze the label set in CI
+## Freeze the gate in CI
 
-A rule denying `review` → `accept` won't catch `review` → `accpet`. To make
-that typo an input error, check a label list into version control alongside
-your baseline. Use the reviewed list, not one generated from the candidate.
+Check the baseline and policy into version control together. Keep the reviewed
+label list and transition rules in one file so a CI command can't omit a
+`--deny` argument. For example, `examples/policy.json` contains:
 
-`examples/labels.json` contains `["accept", "review"]`. Run this as a CI step
-that stops on any nonzero exit (the example still exits 1):
+```json
+{
+  "labels": ["accept", "review"],
+  "deny": [["review", "accept"]]
+}
+```
+
+Run this as a CI step that stops on any nonzero exit (the example exits 1):
 
 ```sh
 python3 decision_delta.py examples/baseline.jsonl examples/candidate.jsonl \
-  --labels examples/labels.json --deny review accept --json
+  --policy examples/policy.json --json
 ```
 
-Supply `--labels` once with a nonempty UTF-8 JSON array of distinct strings.
-The input label rules apply. Every label in either run and both ends of every
-`--deny` rule must be listed, even for unchanged or unmatched rows and unused
-rules. Unknown labels or an invalid list exit 2 with no report. Listed labels
-need not appear in a run. Without `--labels`, any valid label is still accepted.
+Use the comparator, baseline and policy from the reviewed revision. Only the
+candidate JSONL should come from the revision you are evaluating. Letting that
+revision supply its own policy or comparator makes this a self-check, not a gate.
+
+The UTF-8 JSON policy can be at most 64 KiB and must have exactly `labels` and
+`deny`. `labels` is a nonempty
+list of distinct strings. `deny` is a list of distinct `[from, to]` pairs;
+use `[]` explicitly if you don't want to deny any changes. The same trimming
+and exact-match rules apply as for run input.
+
+Both runs and every rule must use listed labels. For example, `review` →
+`accpet` is an input error, not an allowed transition. Unknown labels, invalid
+policy files, or combining `--policy` with `--labels` or `--deny` exit 2
+without a report. Listed labels don't need to appear in a run.
+
+To supply a label list separately from your `--deny` rules, pass
+`--labels examples/labels.json` (a UTF-8 JSON array of strings). Without
+`--policy` or `--labels`, any valid label is accepted.
 
 ## Gate behavior
 
