@@ -112,8 +112,8 @@ whether the recorded decisions are accurate.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | Same ID set, no inventory mismatch (if supplied), and no denied changes. |
-| 1 | Missing IDs, added IDs, an inventory mismatch, or at least one denied change. |
+| 0 | Same ID set, no inventory mismatch (if supplied), no denied changes, and within the change budget (if supplied). |
+| 1 | Missing IDs, added IDs, an inventory mismatch, a denied change, or a change budget exceeded. |
 | 2 | Invalid arguments, invalid records, or unreadable file. Error on stderr, no report. |
 
 Repeat `--deny FROM TO` for multiple rules. Use distinct labels and quote
@@ -128,6 +128,31 @@ sort lexically. Both runs must fit in memory.
 
 A pass doesn't establish accuracy. This checks decision changes against your
 policy, not against ground truth.
+
+## Limit overall decision churn
+
+A directed rule says which moves are forbidden. If the allowed moves still
+need a limit, add `--max-changed N` to the reviewed CI command. In this
+example both moves are allowed, but two changed decisions exceed a budget of
+one (exit 1):
+
+```sh
+python3 decision_delta.py examples/baseline.jsonl examples/candidate.jsonl \
+  --max-changed 1 --counts-only
+```
+
+The limit counts matched IDs whose label changed, not transition groups.
+Missing and added IDs still fail the gate separately. A count equal to the
+limit passes this check; zero requires no matched label changes. A budget
+cannot override denied transitions or coverage failures. Supply the option
+once with a nonnegative integer (up to 20 decimal digits). Omit it for the
+original behavior and output.
+
+Text reports the observed count and limit. JSON adds
+`change_budget: {"max_changed": N, "exceeded": true|false}` only when requested,
+including in counts-only output. Use the same limit when verifying a saved
+report; the full report comparison includes it even when the verdict is
+unchanged.
 
 ## Report counts without case IDs
 

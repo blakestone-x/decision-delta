@@ -127,7 +127,13 @@ def read_run(path, allowed=None, digest=None):
     return labels
 
 
-def compare(before, after, forbidden, cases=None):
+def change_limit(value):
+    if not (value.isascii() and value.isdecimal() and len(value) <= 20):
+        raise argparse.ArgumentTypeError("expected a nonnegative integer (up to 20 decimal digits)")
+    return int(value)
+
+
+def compare(before, after, forbidden, cases=None, *, max_changed=None):
     missing = sorted(before.keys() - after.keys())
     added = sorted(after.keys() - before.keys())
     shared = before.keys() & after.keys()
@@ -148,6 +154,11 @@ def compare(before, after, forbidden, cases=None):
         "changed": changed, "missing": missing, "added": added,
         "transitions": transitions,
     }
+    if max_changed is not None:
+        exceeded = changed > max_changed
+        report["change_budget"] = {"max_changed": max_changed, "exceeded": exceeded}
+        if exceeded:
+            report["gate"] = "fail"
     if cases is not None:
         report["inventory"] = {}
         for side, run in (("baseline", before), ("candidate", after)):
@@ -200,6 +211,10 @@ def render(report, counts_only=False):
     for side, mismatches in report.get("inventory", {}).items():
         for kind in ("missing", "unexpected"):
             coverage(f"inventory {side} ", kind, mismatches)
+    if "change_budget" in report:
+        budget = report["change_budget"]
+        status = "BLOCK" if budget["exceeded"] else "within limit"
+        print(f'change budget: {report["changed"]} changed, limit {budget["max_changed"]} ({status})')
     for t in report["transitions"]:
         flag = "BLOCK" if t["blocked"] else "allow"
         line = f'{flag} {json.dumps(t["from"])} -> {json.dumps(t["to"])} ({t["count"]})'
@@ -247,6 +262,8 @@ def main():
                         help="read both labels and deny rules from a JSON file")
     parser.add_argument("--cases", type=Path, action="append", metavar="FILE",
                         help="require both runs to match a JSON array of case IDs")
+    parser.add_argument("--max-changed", type=change_limit, action="append", metavar="N",
+                        help="fail if more than N matched cases change labels")
     parser.add_argument("--json", action="store_true", help="print JSON instead of text")
     parser.add_argument("--counts-only", action="store_true", help="report counts without case IDs")
     parser.add_argument("--label-counts", action="store_true",
@@ -263,6 +280,8 @@ def main():
             parser.error("--verify requires --json --audit")
     if args.audit and not args.json:
         parser.error("--audit requires --json")
+    if args.max_changed and len(args.max_changed) != 1:
+        parser.error("provide --max-changed only once")
     if args.policy and (args.labels or args.deny):
         parser.error("--policy cannot be combined with --labels or --deny")
     digests = {}
@@ -294,7 +313,8 @@ def main():
             cases = read_cases(args.cases[0], digest_for("cases"))
         before = read_run(args.baseline, allowed, digest_for("baseline"))
         after = read_run(args.candidate, allowed, digest_for("candidate"))
-        report = compare(before, after, forbidden, cases)
+        report = compare(before, after, forbidden, cases,
+                         max_changed=args.max_changed[0] if args.max_changed else None)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if args.audit:

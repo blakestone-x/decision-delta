@@ -57,6 +57,62 @@ BLOCK "review" -> "accept" (1): ["smudge-02"]
         self.assertEqual(data["gate"], "pass")
         self.assertEqual(data["changed"], 2)
 
+    def test_max_changed_enforces_total_even_when_each_group_is_allowed(self):
+        common = ("--json", "--counts-only", "--labels", LABELS)
+        default = json.loads(self.run_cli(0, BASE, CAND, *common).stdout)
+        self.assertNotIn("change_budget", default)
+        report = json.loads(self.run_cli(1, BASE, CAND, *common, "--max-changed", "1").stdout)
+        self.assertEqual((report["gate"], report["changed"]), ("fail", 2))
+        self.assertEqual(report["transitions"], default["transitions"])
+        self.assertTrue(all(not transition["blocked"] for transition in report["transitions"]))
+        self.assertEqual(report["change_budget"], {"max_changed": 1, "exceeded": True})
+        text = self.run_cli(1, BASE, CAND, "--counts-only", "--max-changed", "1").stdout
+        self.assertIn("change budget: 2 changed, limit 1 (BLOCK)", text)
+        self.assertNotIn("smudge-02", text)
+        report = json.loads(self.run_cli(0, BASE, CAND, *common, "--max-changed", "2").stdout)
+        self.assertEqual(report["change_budget"], {"max_changed": 2, "exceeded": False})
+        self.run_cli(0, BASE, BASE, "--max-changed", "0")
+        same_group = self.write("same-group", [("a", "x"), ("b", "x")])
+        both_changed = self.write("both-changed", [("a", "y"), ("b", "y")])
+        report = json.loads(self.run_cli(1, same_group, both_changed, "--json", "--max-changed", "1").stdout)
+        self.assertEqual((len(report["transitions"]), report["changed"]), (1, 2))
+
+    def test_budget_cannot_override_policy_or_coverage_failure(self):
+        flags = ("--json", "--max-changed", "2", "--policy", POLICY, "--cases", CASES)
+        report = json.loads(self.run_cli(1, BASE, CAND, *flags).stdout)
+        self.assertFalse(report["change_budget"]["exceeded"])
+        self.assertTrue(any(transition["blocked"] for transition in report["transitions"]))
+        short = self.write("short", [("clear-01", "accept")])
+        report = json.loads(self.run_cli(1, BASE, short, *flags).stdout)
+        self.assertFalse(report["change_budget"]["exceeded"])
+        self.assertTrue(report["inventory"]["candidate"]["missing"])
+        self.assertTrue(report["missing"])
+
+    def test_invalid_and_repeated_change_budgets(self):
+        for value in ("-1", "1.0", "1e2", "1_000", "+1", "", " 1 ", "９", "1" * 21):
+            with self.subTest(value=value):
+                result = self.run_cli(2, BASE, CAND, "--max-changed", value, "--json")
+                self.assertIn("expected a nonnegative integer", result.stderr)
+        self.run_cli(2, BASE, CAND, "--max-changed")
+        result = self.run_cli(2, BASE, CAND, "--max-changed", "1", "--max-changed", "2")
+        self.assertIn("provide --max-changed only once", result.stderr)
+
+    def test_verify_retains_effective_change_budget(self):
+        saved = self.folder / "budget-report.json"
+        flags = ("--json", "--audit", "--counts-only")
+        for limit, code in (("1", 1), ("2", 0)):
+            with self.subTest(limit=limit):
+                args = (*flags, "--max-changed", limit)
+                original = self.run_cli(code, BASE, CAND, *args).stdout
+                saved.write_text(original, encoding="utf-8")
+                verified = self.run_cli(code, BASE, CAND, *args, "--verify", saved)
+                self.assertEqual(verified.stdout, original)
+                mismatch = self.run_cli(1, BASE, CAND, *flags, "--max-changed", "3",
+                                        "--verify", saved, mismatch=True)
+                self.assertIn("input fingerprints match", mismatch.stderr)
+                self.run_cli(1, BASE, CAND, *flags, "--verify", saved, mismatch=True)
+        self.assertEqual(saved.read_text(encoding="utf-8"), original)
+
     def test_identical(self):
         result = self.run_cli(0, BASE, BASE, "--deny", "review", "accept", "--json")
         self.assertEqual(json.loads(result.stdout), {
