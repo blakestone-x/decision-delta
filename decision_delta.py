@@ -11,6 +11,7 @@ from pathlib import Path
 
 MAX_SAVED_REPORT_BYTES = 16 * 1024 * 1024
 AUDIT_SCHEMA = "decision-delta/audit-v1"
+AUDIT_INPUT_ROLES = ("baseline", "candidate", "labels", "policy", "cases")
 
 
 def valid(value):
@@ -216,6 +217,24 @@ def read_saved_report(path):
     return saved
 
 
+def explain_mismatch(saved, recomputed):
+    """Use only fixed input roles; do not print report data or paths."""
+    recorded = saved["audit"].get("sha256")
+    actual = recomputed["audit"]["sha256"]
+    if (not isinstance(recorded, dict)
+            or not {"baseline", "candidate"} <= recorded.keys() <= set(AUDIT_INPUT_ROLES)
+            or any(not isinstance(digest, str) or len(digest) != 64
+                   or any(ch not in "0123456789abcdef" for ch in digest)
+                   for digest in recorded.values())):
+        return "saved input fingerprints are missing or invalid"
+    differing = [role for role in AUDIT_INPUT_ROLES
+                 if recorded.get(role) != actual.get(role)]
+    if differing:
+        return ("input fingerprints differ for: " + ", ".join(differing)
+                + "; check the input files and input options")
+    return "input fingerprints match, but the report differs; check replay options and report edits"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("baseline", type=Path)
@@ -292,7 +311,7 @@ def main():
         serialized = json.dumps(report, sort_keys=True)
         # Compare JSON types as well as values: in Python True == 1.
         if saved is not None and json.dumps(saved, sort_keys=True) != serialized:
-            print("verification mismatch: saved report differs from the recomputed report", file=sys.stderr)
+            print("verification mismatch: " + explain_mismatch(saved, report), file=sys.stderr)
             return 1
         print(serialized)
     else:

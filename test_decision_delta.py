@@ -446,13 +446,47 @@ BLOCK "review" -> "accept" (1): ["smudge-02"]
                 report = json.loads(ordinary)
                 report[key] = value
                 saved.write_text(json.dumps(report), encoding="utf-8")
-                self.run_cli(1, BASE, BASE, *flags, "--verify", saved, mismatch=True)
+                replay = self.run_cli(1, BASE, BASE, *flags, "--verify", saved, mismatch=True)
+                self.assertIn("input fingerprints match", replay.stderr)
+                self.assertIn("replay options", replay.stderr)
         saved.write_text(ordinary, encoding="utf-8")
         reformatted = self.folder / "run.jsonl"
         reformatted.write_bytes(BASE.read_bytes().replace(b"\n", b"\r\n"))
         self.assertEqual(self.run_cli(0, BASE, BASE, "--json").stdout,
                          self.run_cli(0, BASE, reformatted, "--json").stdout)
-        self.run_cli(1, BASE, reformatted, *flags, "--verify", saved, mismatch=True)
+        replay = self.run_cli(1, BASE, reformatted, *flags, "--verify", saved, mismatch=True)
+        self.assertIn("input fingerprints differ for: candidate", replay.stderr)
+        self.assertNotIn(str(reformatted), replay.stderr)
+        self.assertNotIn(hashlib.sha256(reformatted.read_bytes()).hexdigest(), replay.stderr)
+
+        mismatched_options = self.run_cli(
+            1, BASE, BASE, *flags, "--label-counts", "--verify", saved, mismatch=True)
+        self.assertIn("input fingerprints match", mismatched_options.stderr)
+        self.assertIn("replay options", mismatched_options.stderr)
+
+    def test_verify_explains_only_known_input_roles(self):
+        flags = ("--json", "--audit", "--counts-only", "--policy", POLICY, "--cases", CASES)
+        report = self.run_cli(0, BASE, BASE, *flags).stdout
+        saved = self.folder / "saved.json"
+        saved.write_text(report, encoding="utf-8")
+        baseline = self.folder / "private-baseline.jsonl"
+        policy = self.folder / "private-policy.json"
+        baseline.write_bytes(BASE.read_bytes().replace(b"\n", b"\r\n"))
+        policy.write_bytes(POLICY.read_bytes() + b"\n")
+        replay = self.run_cli(1, baseline, BASE, "--json", "--audit", "--counts-only",
+                              "--policy", policy, "--verify", saved, mismatch=True)
+        self.assertIn("input fingerprints differ for: baseline, policy, cases", replay.stderr)
+        self.assertNotIn("private-", replay.stderr)
+        self.assertNotIn(str(self.folder), replay.stderr)
+        self.assertEqual(saved.read_text(encoding="utf-8"), report)
+
+        corrupt = json.loads(report)
+        corrupt["audit"]["sha256"]["synthetic-raw-field"] = "synthetic-raw-value"
+        saved.write_text(json.dumps(corrupt), encoding="utf-8")
+        replay = self.run_cli(1, BASE, BASE, *flags, "--verify", saved, mismatch=True)
+        self.assertIn("saved input fingerprints are missing or invalid", replay.stderr)
+        self.assertNotIn("synthetic-raw-", replay.stderr)
+
 
     def test_verify_rejects_invalid_reports_and_ambiguous_flags(self):
         saved = self.folder / "saved.json"

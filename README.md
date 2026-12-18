@@ -228,9 +228,14 @@ Verification compares the entire recomputed report, not just the hashes.
 JSON whitespace and object-key order don't matter; field names, value types,
 and array order do. A match prints the recomputed report and returns its
 ordinary gate exit code: 0 for pass, 1 for block. A mismatch also returns 1,
-but prints only a diagnostic on stderr. Invalid inputs, unreadable or invalid
-JSON, and unsupported audit schemas return 2. Verification doesn't write files or authenticate who ran the
-comparison or where the inputs came from.
+but prints only a diagnostic on stderr. The diagnostic identifies which
+input roles have different fingerprints, including omitted or newly supplied
+policy, labels, or cases files. If all input fingerprints match, check the
+replay flags and whether the saved report was edited. The diagnostic doesn't
+print paths, fingerprints, labels, or case IDs. Invalid inputs, unreadable or
+invalid JSON, and unsupported audit schemas return 2. Verification doesn't
+write files or authenticate who ran the comparison or where the inputs came
+from.
 
 ## Tests
 
