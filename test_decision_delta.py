@@ -382,3 +382,40 @@ BLOCK "review" -> "accept" (1): ["smudge-02"]
         bad.write_text('{"id":"one"}', encoding="utf-8")
         self.run_cli(2, BASE, bad, "--counts-only")
         self.run_cli(2, BASE, bad, "--json", "--counts-only")
+
+    def test_label_counts_explain_identical_transition_reports(self):
+        a1 = self.write("a1", [("smudge", "review"), ("no-change", "accept")])
+        b1 = self.write("b1", [("smudge", "accept"), ("no-change", "accept")])
+        a2 = self.write("a2", [("smudge", "review"), ("no-change", "review")])
+        b2 = self.write("b2", [("smudge", "accept"), ("no-change", "review")])
+        flags = ("--deny", "review", "accept", "--json")
+        ordinary = self.run_cli(1, a1, b1, *flags).stdout
+        self.assertEqual(self.run_cli(1, a2, b2, *flags).stdout, ordinary)
+        for a, b, counts in (
+            (a1, b1, [("accept", 1, 2, 1), ("review", 1, 0, 0)]),
+            (a2, b2, [("accept", 0, 1, 0), ("review", 2, 1, 1)]),
+        ):
+            report = json.loads(self.run_cli(1, a, b, *flags, "--label-counts").stdout)
+            self.assertEqual(report.pop("label_counts"), [
+                {"label": label, "baseline": before, "candidate": after, "unchanged": unchanged}
+                for label, before, after, unchanged in counts
+            ])
+            self.assertEqual(report, json.loads(ordinary))
+
+    def test_label_counts_include_unmatched_rows_without_exposing_ids_in_counts_only(self):
+        before = self.write("before", [("shared", "waiting"), ("private-old", "archived")])
+        after = self.write("after", [("shared", "waiting"), ("private-new", "arrived")])
+        args = (before, after, "--label-counts", "--counts-only")
+        text = self.run_cli(1, *args).stdout
+        self.assertIn('label "waiting": baseline 1 | candidate 1 | unchanged 1\n', text)
+        report_text = self.run_cli(1, *args, "--json", "--audit").stdout
+        self.assertNotIn("private-", text + report_text)
+        result = json.loads(report_text)
+        self.assertEqual(result["label_counts"], [
+            {"label": "archived", "baseline": 1, "candidate": 0, "unchanged": 0},
+            {"label": "arrived", "baseline": 0, "candidate": 1, "unchanged": 0},
+            {"label": "waiting", "baseline": 1, "candidate": 1, "unchanged": 1},
+        ])
+        self.assertEqual((result["missing_count"], result["added_count"]), (1, 1))
+        self.assertEqual(result["audit"]["sha256"]["baseline"], hashlib.sha256(before.read_bytes()).hexdigest())
+        self.assertEqual(result["audit"]["sha256"]["candidate"], hashlib.sha256(after.read_bytes()).hexdigest())

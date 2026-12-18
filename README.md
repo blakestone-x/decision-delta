@@ -148,6 +148,24 @@ This omits IDs from report fields only. It does not remove sensitive labels,
 paths from error messages, or audit fingerprints (if requested). Review what
 you log separately.
 
+## See how many cases each label represents
+
+A transition shows that a case changed, but not how common its starting
+label was. Add `--label-counts` to see how often each label appears, including
+cases whose decision didn't change:
+
+```sh
+python3 decision_delta.py examples/baseline.jsonl examples/candidate.jsonl \
+  --policy examples/policy.json --counts-only --label-counts
+```
+
+Text adds one line per observed label. JSON adds `label_counts`, an array sorted
+by label with `label`, `baseline`, `candidate`, and `unchanged` fields. Baseline
+and candidate counts include all rows in their respective exports, even
+unmatched cases. `unchanged` counts only matched IDs with the same label in
+both. Labels absent from both files are omitted. The comparison and exit
+status do not change.
+
 ## Record which inputs were reviewed
 
 Two comparisons can yield identical verdicts and transition lists even when the

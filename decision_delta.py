@@ -3,7 +3,7 @@
 import argparse
 import json
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from hashlib import sha256
 from pathlib import Path
 
@@ -140,6 +140,16 @@ def compare(before, after, forbidden, cases=None):
     return report
 
 
+def label_breakdown(before, after):
+    baseline, candidate = Counter(before.values()), Counter(after.values())
+    unchanged = Counter(label for case, label in before.items() if after.get(case) == label)
+    return [
+        {"label": label, "baseline": baseline[label], "candidate": candidate[label],
+         "unchanged": unchanged[label]}
+        for label in sorted(baseline.keys() | candidate.keys())
+    ]
+
+
 def counts_report(report):
     summary = dict(report)
     for kind in ("missing", "added"):
@@ -173,6 +183,9 @@ def render(report, counts_only=False):
         flag = "BLOCK" if t["blocked"] else "allow"
         line = f'{flag} {json.dumps(t["from"])} -> {json.dumps(t["to"])} ({t["count"]})'
         print(line if counts_only else f'{line}: {json.dumps(t["ids"])}')
+    for row in report.get("label_counts", []):
+        print(f'label {json.dumps(row["label"])}: baseline {row["baseline"]} | '
+              f'candidate {row["candidate"]} | unchanged {row["unchanged"]}')
 
 
 def main():
@@ -189,6 +202,8 @@ def main():
                         help="require both runs to match a JSON array of case IDs")
     parser.add_argument("--json", action="store_true", help="print JSON instead of text")
     parser.add_argument("--counts-only", action="store_true", help="report counts without case IDs")
+    parser.add_argument("--label-counts", action="store_true",
+                        help="include per-label counts for both exports and unchanged cases")
     parser.add_argument("--audit", action="store_true",
                         help="include input SHA-256 digests and explicit deny rules in JSON")
     args = parser.parse_args()
@@ -233,6 +248,8 @@ def main():
             "sha256": {role: digest.hexdigest() for role, digest in digests.items()},
             "cli_deny": sorted(forbidden) if not args.policy else [],
         }
+    if args.label_counts:
+        report["label_counts"] = label_breakdown(before, after)
     if args.counts_only:
         report = counts_report(report)
     if args.json:
