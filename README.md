@@ -194,17 +194,35 @@ the JSON if you want to verify the comparison later.
 
 ## Verify a saved report
 
+For a review handoff without case IDs, start with:
+
+```sh
+python3 examples/review_handoff.py
+```
+
+The synthetic example makes a counts-only audit, verifies the original, then
+changes the saved verdict and verifies the edited copy. Both verifications
+exit 1: the original returns a **matching blocked report** on stdout, while
+the edited copy returns **only a mismatch diagnostic** on stderr. It uses a
+temporary directory and leaves no reports in your project.
+
 Re-run the same comparison and options, plus `--verify REPORT`. This requires
 `--json --audit`; the saved report must be valid UTF-8 JSON and at most 16 MiB.
 For larger reports, consider saving with `--counts-only` in the first place.
 
 ```sh
-# Demo intentionally blocks; it still writes a report to stdout (exit 1).
+# From the repository root, choose a new output filename and keep options identical.
+# The fictional comparison blocks (exit 1) but still produces JSON.
 python3 decision_delta.py examples/baseline.jsonl examples/candidate.jsonl \
-  --policy examples/policy.json --json --audit > review.json
+  --policy examples/policy.json --json --audit --counts-only > review.json
 python3 decision_delta.py examples/baseline.jsonl examples/candidate.jsonl \
-  --policy examples/policy.json --json --audit --verify review.json
+  --policy examples/policy.json --json --audit --counts-only --verify review.json
 ```
+
+Keep the reviewed inputs and options available to the reviewer through your
+normal private workflow; the counts-only report alone cannot be verified.
+It still contains labels and input digests. Omitting case IDs does not make
+it safe to share publicly.
 
 Verification compares the entire recomputed report, not just the hashes.
 JSON whitespace and object-key order don't matter; field names, value types,
