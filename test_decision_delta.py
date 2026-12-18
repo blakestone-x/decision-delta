@@ -22,7 +22,7 @@ class DecisionDelta(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
 
-    def run_cli(self, expected, *args):
+    def run_cli(self, expected, *args, mismatch=False):
         result = subprocess.run(
             [sys.executable, ROOT / "decision_delta.py", *args],
             cwd=self.folder, capture_output=True, text=True, timeout=10,
@@ -32,6 +32,9 @@ class DecisionDelta(unittest.TestCase):
             self.assertEqual(result.stdout, "")
             self.assertIn("error:", result.stderr)
             self.assertNotIn("Traceback", result.stderr)
+        elif mismatch:
+            self.assertEqual(result.stdout, "")
+            self.assertIn("verification mismatch:", result.stderr)
         else:
             self.assertEqual(result.stderr, "")
         return result
@@ -419,3 +422,52 @@ BLOCK "review" -> "accept" (1): ["smudge-02"]
         self.assertEqual((result["missing_count"], result["added_count"]), (1, 1))
         self.assertEqual(result["audit"]["sha256"]["baseline"], hashlib.sha256(before.read_bytes()).hexdigest())
         self.assertEqual(result["audit"]["sha256"]["candidate"], hashlib.sha256(after.read_bytes()).hexdigest())
+
+
+    def test_verify_match_preserves_pass_and_block(self):
+        flags = ("--json", "--audit", "--policy", POLICY, "--cases", CASES,
+                 "--label-counts", "--counts-only")
+        saved = self.folder / "saved.json"
+        for candidate, code in [(BASE, 0), (CAND, 1)]:
+            with self.subTest(candidate=candidate):
+                report = self.run_cli(code, BASE, candidate, *flags).stdout
+                reformatted = json.dumps(dict(reversed(list(json.loads(report).items()))), indent=2)
+                saved.write_text(reformatted, encoding="utf-8")
+                verified = self.run_cli(code, BASE, candidate, *flags, "--verify", saved)
+                self.assertEqual(verified.stdout, report)
+                self.assertEqual(saved.read_text(encoding="utf-8"), reformatted)
+
+    def test_verify_detects_nonidentical_types_reports_and_inputs(self):
+        flags = ("--json", "--audit")
+        saved = self.folder / "saved.json"
+        ordinary = self.run_cli(0, BASE, BASE, *flags).stdout
+        for key, value in [("gate", "fail"), ("matched", 4.0), ("changed", False), ("missing", [1])]:
+            with self.subTest(key=key, value=value):
+                report = json.loads(ordinary)
+                report[key] = value
+                saved.write_text(json.dumps(report), encoding="utf-8")
+                self.run_cli(1, BASE, BASE, *flags, "--verify", saved, mismatch=True)
+        saved.write_text(ordinary, encoding="utf-8")
+        reformatted = self.folder / "run.jsonl"
+        reformatted.write_bytes(BASE.read_bytes().replace(b"\n", b"\r\n"))
+        self.assertEqual(self.run_cli(0, BASE, BASE, "--json").stdout,
+                         self.run_cli(0, BASE, reformatted, "--json").stdout)
+        self.run_cli(1, BASE, reformatted, *flags, "--verify", saved, mismatch=True)
+
+    def test_verify_rejects_invalid_reports_and_ambiguous_flags(self):
+        saved = self.folder / "saved.json"
+        flags = ("--json", "--audit")
+        original = self.run_cli(0, BASE, BASE, *flags).stdout
+        for raw in ('null', '{}', '{', ' ', '{"audit":{"schema":"other"}}',
+                    original.replace('"changed": 0', '"changed": 0, "changed": 0'),
+                    *(original.replace('"changed": 0', f'"changed": {value}')
+                      for value in ("NaN", "Infinity", "-Infinity", "1e999"))):
+            with self.subTest(raw=raw[:100]):
+                saved.write_text(raw, encoding="utf-8")
+                self.run_cli(2, BASE, BASE, *flags, "--verify", saved)
+        saved.write_text(original, encoding="utf-8")
+        self.run_cli(2, BASE, BASE, "--json", "--verify", saved)
+        self.run_cli(2, BASE, BASE, *flags, "--verify", saved, "--verify", saved)
+        saved.write_bytes(original.encode().ljust(16 * 1024 * 1024 + 1))
+        result = self.run_cli(2, BASE, BASE, *flags, "--verify", saved)
+        self.assertIn("saved report exceeds", result.stderr)

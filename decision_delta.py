@@ -2,10 +2,15 @@
 
 import argparse
 import json
+import math
 import sys
 from collections import Counter, defaultdict
 from hashlib import sha256
 from pathlib import Path
+
+
+MAX_SAVED_REPORT_BYTES = 16 * 1024 * 1024
+AUDIT_SCHEMA = "decision-delta/audit-v1"
 
 
 def valid(value):
@@ -20,7 +25,18 @@ def unique_fields(pairs):
     return record
 
 
-def read_json(path, max_bytes=None, kind="file", digest=None):
+def reject_constant(_token):
+    raise ValueError("nonfinite JSON number")
+
+
+def finite_float(token):
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError("nonfinite JSON number")
+    return value
+
+
+def read_json(path, max_bytes=None, kind="file", digest=None, *, strict_numbers=False):
     if max_bytes is None:
         data = path.read_bytes()
     else:
@@ -30,10 +46,14 @@ def read_json(path, max_bytes=None, kind="file", digest=None):
             raise ValueError(f"{path}: {kind} exceeds {max_bytes} bytes")
     if digest is not None:
         digest.update(data)
+    options = {"parse_constant": reject_constant, "parse_float": finite_float} if strict_numbers else {}
     try:
-        return json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields)
+        return json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields, **options)
     except (ValueError, RecursionError) as exc:
-        raise ValueError(f"{path}: invalid UTF-8 JSON or duplicate field") from exc
+        issue = "invalid UTF-8 JSON or duplicate field"
+        if strict_numbers:
+            issue += " or unsupported number"
+        raise ValueError(f"{path}: {issue}") from exc
 
 
 def checked_labels(values, where):
@@ -188,6 +208,14 @@ def render(report, counts_only=False):
               f'candidate {row["candidate"]} | unchanged {row["unchanged"]}')
 
 
+def read_saved_report(path):
+    saved = read_json(path, max_bytes=MAX_SAVED_REPORT_BYTES, kind="saved report", strict_numbers=True)
+    audit = saved.get("audit") if isinstance(saved, dict) else None
+    if not isinstance(audit, dict) or audit.get("schema") != AUDIT_SCHEMA:
+        raise ValueError(f"{path}: expected a saved JSON report from --json --audit")
+    return saved
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("baseline", type=Path)
@@ -206,7 +234,14 @@ def main():
                         help="include per-label counts for both exports and unchanged cases")
     parser.add_argument("--audit", action="store_true",
                         help="include input SHA-256 digests and explicit deny rules in JSON")
+    parser.add_argument("--verify", type=Path, action="append", metavar="REPORT",
+                        help="compare a saved audit report against this recomputation")
     args = parser.parse_args()
+    if args.verify:
+        if len(args.verify) != 1:
+            parser.error("provide --verify only once")
+        if not args.json or not args.audit:
+            parser.error("--verify requires --json --audit")
     if args.audit and not args.json:
         parser.error("--audit requires --json")
     if args.policy and (args.labels or args.deny):
@@ -220,6 +255,7 @@ def main():
         return digests[role]
 
     try:
+        saved = read_saved_report(args.verify[0]) if args.verify else None
         if args.policy:
             if len(args.policy) != 1:
                 parser.error("provide --policy only once")
@@ -244,7 +280,7 @@ def main():
         parser.error(str(exc))
     if args.audit:
         report["audit"] = {
-            "schema": "decision-delta/audit-v1",
+            "schema": AUDIT_SCHEMA,
             "sha256": {role: digest.hexdigest() for role, digest in digests.items()},
             "cli_deny": sorted(forbidden) if not args.policy else [],
         }
@@ -253,7 +289,12 @@ def main():
     if args.counts_only:
         report = counts_report(report)
     if args.json:
-        print(json.dumps(report, sort_keys=True))
+        serialized = json.dumps(report, sort_keys=True)
+        # Compare JSON types as well as values: in Python True == 1.
+        if saved is not None and json.dumps(saved, sort_keys=True) != serialized:
+            print("verification mismatch: saved report differs from the recomputed report", file=sys.stderr)
+            return 1
+        print(serialized)
     else:
         render(report, counts_only=args.counts_only)
     return int(report["gate"] == "fail")

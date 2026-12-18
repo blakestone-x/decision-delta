@@ -190,8 +190,29 @@ The additional `audit` object contains:
 File names and paths are not included. Whitespace, line-ending or row-order
 changes alter the digest even if the verdict stays the same. The audit object
 does not alter exit codes or gate policy. Keep the files and a trusted copy of
-the JSON if you want to re-run a review and compare digests. These are
-fingerprints, not proof of who ran the comparison or where the files came from.
+the JSON if you want to verify the comparison later.
+
+## Verify a saved report
+
+Re-run the same comparison and options, plus `--verify REPORT`. This requires
+`--json --audit`; the saved report must be valid UTF-8 JSON and at most 16 MiB.
+For larger reports, consider saving with `--counts-only` in the first place.
+
+```sh
+# Demo intentionally blocks; it still writes a report to stdout (exit 1).
+python3 decision_delta.py examples/baseline.jsonl examples/candidate.jsonl \
+  --policy examples/policy.json --json --audit > review.json
+python3 decision_delta.py examples/baseline.jsonl examples/candidate.jsonl \
+  --policy examples/policy.json --json --audit --verify review.json
+```
+
+Verification compares the entire recomputed report, not just the hashes.
+JSON whitespace and object-key order don't matter; field names, value types,
+and array order do. A match prints the recomputed report and returns its
+ordinary gate exit code: 0 for pass, 1 for block. A mismatch also returns 1,
+but prints only a diagnostic on stderr. Invalid inputs, unreadable or invalid
+JSON, and unsupported audit schemas return 2. Verification doesn't write files or authenticate who ran the
+comparison or where the inputs came from.
 
 ## Tests
 
