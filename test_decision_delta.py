@@ -57,6 +57,52 @@ BLOCK "review" -> "accept" (1): ["smudge-02"]
         self.assertEqual(data["gate"], "pass")
         self.assertEqual(data["changed"], 2)
 
+    def test_paired_matches_two_runs_including_shared_omissions(self):
+        paired = self.folder / "paired.jsonl"
+        paired.write_bytes(b'{"id":"clear-01","baseline":"accept","candidate":"accept"}\n'
+                           b'{"id":"smudge-02","baseline":"review","candidate":"accept"}\n')
+        before = self.write("before", [("smudge-02", "review"), ("clear-01", "accept")])
+        after = self.write("after", [("clear-01", "accept"), ("smudge-02", "accept")])
+        for code, flags in ((0, ()), (1, ("--policy", POLICY)), (1, ("--max-changed", "0")),
+                            (1, ("--cases", CASES, "--json"))):
+            with self.subTest(flags=flags):
+                expected = self.run_cli(code, before, after, *flags).stdout
+                self.assertEqual(self.run_cli(code, "--paired", paired, *flags).stdout, expected)
+        paired.write_bytes(paired.read_bytes().splitlines()[0])
+        self.run_cli(0, "--paired", paired, "--max-changed", "0")
+
+    def test_paired_audit_binds_original_bytes_and_replays_block(self):
+        paired = self.folder / "paired.jsonl"
+        paired.write_bytes(b'{"id":"x","baseline":"review","candidate":"accept"}\r\n')
+        args = ("--paired", paired, "--json", "--audit", "--max-changed", "0")
+        original = self.run_cli(1, *args).stdout
+        self.assertEqual(json.loads(original)["audit"]["sha256"],
+                         {"paired": hashlib.sha256(paired.read_bytes()).hexdigest()})
+        saved = self.folder / "saved.json"
+        saved.write_text(original, encoding="utf-8")
+        self.assertEqual(self.run_cli(1, *args, "--verify", saved).stdout, original)
+        paired.write_bytes(paired.read_bytes().rstrip())
+        mismatch = self.run_cli(1, *args, "--verify", saved, mismatch=True)
+        self.assertIn("input fingerprints differ for: paired", mismatch.stderr)
+
+    def test_paired_rejects_invalid_rows_and_mixed_sources(self):
+        paired = self.folder / "paired.jsonl"
+        row = b'{"id":"x","baseline":"review","candidate":"accept"}\n'
+        for data in (b"", row * 2, row + b"\n", row + b"{", row + b"\xff", b'{"id":"x","baseline":"review"}',
+                     row.replace(b'{', b'{"id":"x",'), row.replace(b'{', b'{"extra":0,'),
+                     row.replace(b'"x"', b'""'), row.replace(b'"review"', b'null'),
+                     row.replace(b'accept', b' accept'), row.replace(b'review', b'unknown'),
+                     row.replace(b'accept', b'unknown')):
+            with self.subTest(data=data):
+                paired.write_bytes(data)
+                self.run_cli(2, "--paired", paired, "--labels", LABELS, "--json")
+        paired.write_bytes(row)
+        for args in ((BASE,), (BASE, CAND), ("--paired", paired)):
+            self.run_cli(2, "--paired", paired, *args)
+        self.run_cli(2, "--paired")
+        self.run_cli(2, BASE)
+        self.run_cli(2)
+
     def test_max_changed_enforces_total_even_when_each_group_is_allowed(self):
         common = ("--json", "--counts-only", "--labels", LABELS)
         default = json.loads(self.run_cli(0, BASE, CAND, *common).stdout)

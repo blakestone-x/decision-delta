@@ -11,7 +11,7 @@ from pathlib import Path
 
 MAX_SAVED_REPORT_BYTES = 16 * 1024 * 1024
 AUDIT_SCHEMA = "decision-delta/audit-v1"
-AUDIT_INPUT_ROLES = ("baseline", "candidate", "labels", "policy", "cases")
+AUDIT_INPUT_ROLES = ("baseline", "candidate", "paired", "labels", "policy", "cases")
 
 
 def valid(value):
@@ -104,7 +104,12 @@ def read_cases(path, digest=None):
 
 
 def read_run(path, allowed=None, digest=None):
-    labels = {}
+    return _read_runs(path, ("label",), allowed, digest)[0]
+
+
+def _read_runs(path, columns, allowed, digest):
+    fields = {"id", *columns}
+    runs = tuple({} for _ in columns)
     with path.open("rb") as stream:
         for n, line in enumerate(stream, 1):
             if digest is not None:
@@ -114,17 +119,18 @@ def read_run(path, allowed=None, digest=None):
                 row = json.loads(line.decode("utf-8"), object_pairs_hook=unique_fields)
             except (ValueError, RecursionError) as exc:
                 raise ValueError(f"{where}: invalid UTF-8 JSON or duplicate field") from exc
-            if (not isinstance(row, dict) or set(row) != {"id", "label"}
+            if (not isinstance(row, dict) or set(row) != fields
                     or not all(map(valid, row.values()))):
-                raise ValueError(f"{where}: expected printable, trimmed nonempty strings: id, label")
-            if allowed is not None and row["label"] not in allowed:
+                raise ValueError(f"{where}: expected printable, trimmed nonempty strings: id, {', '.join(columns)}")
+            if allowed is not None and any(row[key] not in allowed for key in columns):
                 raise ValueError(f"{where}: label not listed in the vocabulary")
-            if row["id"] in labels:
+            if row["id"] in runs[0]:
                 raise ValueError(f"{where}: duplicate id")
-            labels[row["id"]] = row["label"]
-    if not labels:
+            for run, key in zip(runs, columns):
+                run[row["id"]] = row[key]
+    if not runs[0]:
         raise ValueError(f"{path}: empty run")
-    return labels
+    return runs
 
 
 def change_limit(value):
@@ -237,7 +243,8 @@ def explain_mismatch(saved, recomputed):
     recorded = saved["audit"].get("sha256")
     actual = recomputed["audit"]["sha256"]
     if (not isinstance(recorded, dict)
-            or not {"baseline", "candidate"} <= recorded.keys() <= set(AUDIT_INPUT_ROLES)
+            or not recorded.keys() <= set(AUDIT_INPUT_ROLES)
+            or (recorded.keys() & {"baseline", "candidate", "paired"}) not in ({"baseline", "candidate"}, {"paired"})
             or any(not isinstance(digest, str) or len(digest) != 64
                    or any(ch not in "0123456789abcdef" for ch in digest)
                    for digest in recorded.values())):
@@ -252,8 +259,10 @@ def explain_mismatch(saved, recomputed):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("baseline", type=Path)
-    parser.add_argument("candidate", type=Path)
+    parser.add_argument("baseline", type=Path, nargs="?")
+    parser.add_argument("candidate", type=Path, nargs="?")
+    parser.add_argument("--paired", type=Path, action="append", metavar="FILE",
+                        help="read id, baseline and candidate together from one JSONL file instead of two runs")
     parser.add_argument("--deny", nargs=2, action="append", default=[], metavar=("FROM", "TO"),
                         help="fail on this directed change (repeatable)")
     parser.add_argument("--labels", type=Path, action="append", metavar="FILE",
@@ -272,7 +281,14 @@ def main():
                         help="include input SHA-256 digests and explicit deny rules in JSON")
     parser.add_argument("--verify", type=Path, action="append", metavar="REPORT",
                         help="compare a saved audit report against this recomputation")
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
+    if args.paired:
+        if len(args.paired) != 1:
+            parser.error("provide --paired only once")
+        if args.baseline or args.candidate:
+            parser.error("--paired cannot be combined with positional runs")
+    elif not (args.baseline and args.candidate):
+        parser.error("provide baseline and candidate or --paired FILE")
     if args.verify:
         if len(args.verify) != 1:
             parser.error("provide --verify only once")
@@ -311,8 +327,11 @@ def main():
             if len(args.cases) != 1:
                 parser.error("provide --cases only once")
             cases = read_cases(args.cases[0], digest_for("cases"))
-        before = read_run(args.baseline, allowed, digest_for("baseline"))
-        after = read_run(args.candidate, allowed, digest_for("candidate"))
+        if args.paired:
+            before, after = _read_runs(args.paired[0], ("baseline", "candidate"), allowed, digest_for("paired"))
+        else:
+            before = read_run(args.baseline, allowed, digest_for("baseline"))
+            after = read_run(args.candidate, allowed, digest_for("candidate"))
         report = compare(before, after, forbidden, cases,
                          max_changed=args.max_changed[0] if args.max_changed else None)
     except (OSError, ValueError) as exc:

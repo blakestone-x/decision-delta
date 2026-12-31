@@ -32,7 +32,7 @@ python3 decision_delta.py examples/baseline.jsonl examples/candidate.jsonl --jso
 
 ## Input
 
-One UTF-8 JSON object per line, with exactly these fields:
+For separate runs, use one UTF-8 JSON object per line with exactly these fields:
 
 ```json
 {"id":"smudge-02","label":"review"}
@@ -44,6 +44,27 @@ One UTF-8 JSON object per line, with exactly these fields:
 - Empty files, blank lines, duplicate fields, and repeated IDs are errors.
 - Use opaque IDs. Reports include changed, missing and added IDs and changed
   labels, so keep stdout private when working with sensitive records.
+
+### Compare a paired export
+
+Both runs overrode the first transcript. Did they pick the same alternative?
+With a fixed candidate list, compare rank IDs instead of the action. From the
+repository root, use a new filename for this example:
+
+```sh
+printf '%s\n' '{"id":"case-01","baseline":"h2","candidate":"h3"}' > ranks.jsonl
+python3 decision_delta.py --paired ranks.jsonl --max-changed 0
+```
+
+The gate exits **1**: two overrides, one rank change (`h2` → `h3`). This
+doesn't tell you which transcript is correct.
+
+Use `--paired FILE` **instead of** both positional runs. Each UTF-8 JSONL
+row must contain exactly `id`, `baseline` and `candidate`, with both labels
+present. The same validation rules apply. Options such as
+`--deny h2 h3`, `--policy` and `--max-changed` work as for separate runs.
+Both sides necessarily have the same IDs. Use an independently reviewed
+`--cases` list to catch cases missing from both.
 
 ## Freeze the gate in CI
 
@@ -68,6 +89,8 @@ python3 decision_delta.py examples/baseline.jsonl examples/candidate.jsonl \
 Use the comparator, baseline and policy from the reviewed revision. Only the
 candidate JSONL should come from the revision you are evaluating. Letting that
 revision supply its own policy or comparator makes this a self-check, not a gate.
+If you use a paired export, assemble it in a trusted step so the candidate
+cannot supply its own baseline.
 
 The UTF-8 JSON policy can be at most 64 KiB and must have exactly `labels` and
 `deny`. `labels` is a nonempty
@@ -206,7 +229,8 @@ The additional `audit` object contains:
 
 - `schema`: `decision-delta/audit-v1`.
 - `sha256`: lowercase hex digests of the exact bytes read and parsed, keyed by
-  role. `baseline` and `candidate` are always present. `policy`, `labels`, and
+  role. Separate runs use `baseline` and `candidate`; a paired export uses
+  one `paired` digest for the entire file. `policy`, `labels`, and
   `cases` appear only when those files were supplied. Omitted inputs have no
   entry; an empty file is still an error.
 - `cli_deny`: the distinct, lexically sorted directional pairs supplied via
@@ -233,6 +257,8 @@ temporary directory and leaves no reports in your project.
 
 Re-run the same comparison and options, plus `--verify REPORT`. This requires
 `--json --audit`; the saved report must be valid UTF-8 JSON and at most 16 MiB.
+For a paired audit, repeat `--paired FILE` with the exact original bytes.
+Two equivalent separate runs won't match `audit.sha256.paired`.
 For larger reports, consider saving with `--counts-only` in the first place.
 
 ```sh
