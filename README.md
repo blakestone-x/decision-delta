@@ -66,6 +66,35 @@ present. The same validation rules apply. Options such as
 Both sides necessarily have the same IDs. Use an independently reviewed
 `--cases` list to catch cases missing from both.
 
+## Block a downgrade
+
+Both synthetic runs have one clip with one word edit and one with two or
+more. A rule like `--deny exact inexact` on binary labels would miss the
+swap: neither clip was exact. Use the producer's more detailed labels
+and a reviewed order, best first: `["exact", "one-edit", "two-plus"]`.
+
+```sh
+python3 decision_delta.py --paired examples/edit-bands.jsonl --best-first examples/best-first.json
+```
+
+```text
+fail | matched 2 | unchanged 0 | changed 2
+rank changes: improved 1 | worsened 1
+BLOCK "one-edit" -> "two-plus" (1): ["clip-01"]
+allow "two-plus" -> "one-edit" (1): ["clip-02"]
+```
+
+Any move to a later label blocks (exit **1**). Improvements are allowed
+but cannot offset a downgrade. Decision Delta never scores transcripts.
+For Jev's binary export, use a separate order `["exact", "inexact"]`,
+not this three-band file.
+
+Supply `--best-first` once: a nonempty UTF-8 JSON array of distinct valid
+labels (64 KiB maximum). Both runs must use listed labels. Don't combine
+it with `--policy`, `--deny` or `--labels`. You can still use `--cases` and
+`--max-changed`; improvements count toward the change budget. JSON adds
+`rank_changes` with `improved` and `worsened` counts for matched IDs.
+
 ## Freeze the gate in CI
 
 Check the baseline and policy into version control together. Keep the reviewed
@@ -105,7 +134,7 @@ without a report. Listed labels don't need to appear in a run.
 
 To supply a label list separately from your `--deny` rules, pass
 `--labels examples/labels.json` (a UTF-8 JSON array of strings). Without
-`--policy` or `--labels`, any valid label is accepted.
+`--policy`, `--labels` or `--best-first`, any valid label is accepted.
 
 ## Check both exports against a reviewed case list
 
@@ -230,7 +259,7 @@ The additional `audit` object contains:
 - `schema`: `decision-delta/audit-v1`.
 - `sha256`: lowercase hex digests of the exact bytes read and parsed, keyed by
   role. Separate runs use `baseline` and `candidate`; a paired export uses
-  one `paired` digest for the entire file. `policy`, `labels`, and
+  one `paired` digest for the entire file. `policy`, `labels`, `best_first` and
   `cases` appear only when those files were supplied. Omitted inputs have no
   entry; an empty file is still an error.
 - `cli_deny`: the distinct, lexically sorted directional pairs supplied via
@@ -281,7 +310,7 @@ and array order do. A match prints the recomputed report and returns its
 ordinary gate exit code: 0 for pass, 1 for block. A mismatch also returns 1,
 but prints only a diagnostic on stderr. The diagnostic identifies which
 input roles have different fingerprints, including omitted or newly supplied
-policy, labels, or cases files. If all input fingerprints match, check the
+policy, labels, best-first order, or cases files. If all input fingerprints match, check the
 replay flags and whether the saved report was edited. The diagnostic doesn't
 print paths, fingerprints, labels, or case IDs. Invalid inputs, unreadable or
 invalid JSON, and unsupported audit schemas return 2. Verification doesn't

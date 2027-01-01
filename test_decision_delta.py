@@ -57,6 +57,59 @@ BLOCK "review" -> "accept" (1): ["smudge-02"]
         self.assertEqual(data["gate"], "pass")
         self.assertEqual(data["changed"], 2)
 
+    def test_best_first_paired_recovery_cannot_offset_losses(self):
+        order = self.folder / "order"
+        order.write_bytes(b'["exact","partial","blank"]')
+        paired = self.folder / "pairs"
+        args = ("--paired", paired, "--best-first", order, "--json", "--counts-only")
+        recovery = b'{"id":"clip-1","baseline":"blank","candidate":"exact"}\n'
+        paired.write_bytes(recovery)
+        report = json.loads(self.run_cli(0, *args).stdout)
+        self.assertEqual(report["rank_changes"], {"improved": 1, "worsened": 0})
+        paired.write_bytes(recovery + b'{"id":"clip-2","baseline":"exact","candidate":"blank"}\n'
+                           b'{"id":"clip-3","baseline":"exact","candidate":"blank"}\n')
+        summary = self.run_cli(1, *args).stdout
+        self.assertNotIn("clip-", summary)
+        data = json.loads(summary)
+        self.assertEqual(data["rank_changes"], {"improved": 1, "worsened": 2})
+        self.assertEqual([(t["from"], t["blocked"]) for t in data["transitions"]],
+                         [("blank", False), ("exact", True)])
+
+    def test_best_first_only_ranks_shared_changes(self):
+        before = self.write("a", [("same", "accept"), ("fixed", "review"), ("gone", "accept")])
+        after = self.write("b", [("new", "review"), ("fixed", "accept"), ("same", "accept")])
+        report = json.loads(self.run_cli(1, before, after, "--best-first", LABELS, "--json").stdout)
+        self.assertEqual(report["rank_changes"], {"improved": 1, "worsened": 0})
+        self.assertEqual(report["missing"], ["gone"])
+        self.assertEqual(report["added"], ["new"])
+
+    def test_best_first_audit_binds_order_even_without_changes(self):
+        order = self.folder / "order"
+        order.write_bytes(LABELS.read_bytes())
+        args = (BASE, BASE, "--best-first", order, "--json", "--audit")
+        original = self.run_cli(0, *args).stdout
+        self.assertEqual(json.loads(original)["audit"]["sha256"]["best_first"],
+                         hashlib.sha256(order.read_bytes()).hexdigest())
+        saved = self.folder / "report"
+        saved.write_text(original, encoding="utf-8")
+        self.run_cli(0, *args, "--verify", saved)
+        order.write_bytes(b'["review","accept"]')
+        replay = self.run_cli(1, *args, "--verify", saved, mismatch=True)
+        self.assertIn("input fingerprints differ for: best_first", replay.stderr)
+
+    def test_best_first_rejects_invalid_order_unknown_labels_and_conflicts(self):
+        order = self.folder / "order"
+        args = (BASE, CAND, "--best-first", order)
+        valid = LABELS.read_bytes().ljust(65536)
+        for raw in (b'["accept","review","accept"]', b'["accept"]', b'{}', valid + b" "):
+            order.write_bytes(raw)
+            self.run_cli(2, *args)
+        order.write_bytes(valid)
+        self.run_cli(1, *args)
+        for flags in (("--policy", POLICY), ("--labels", LABELS), ("--deny", "accept", "review"),
+                      ("--best-first", LABELS)):
+            self.run_cli(2, *args, *flags)
+
     def test_paired_matches_two_runs_including_shared_omissions(self):
         paired = self.folder / "paired.jsonl"
         paired.write_bytes(b'{"id":"clear-01","baseline":"accept","candidate":"accept"}\n'

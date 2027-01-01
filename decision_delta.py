@@ -11,7 +11,7 @@ from pathlib import Path
 
 MAX_SAVED_REPORT_BYTES = 16 * 1024 * 1024
 AUDIT_SCHEMA = "decision-delta/audit-v1"
-AUDIT_INPUT_ROLES = ("baseline", "candidate", "paired", "labels", "policy", "cases")
+AUDIT_INPUT_ROLES = ("baseline", "candidate", "paired", "labels", "policy", "best_first", "cases")
 
 
 def valid(value):
@@ -93,6 +93,12 @@ def read_policy(path, digest=None):
                                   reject_duplicates=True)
 
 
+def read_best_first(path, digest=None):
+    labels = read_json(path, max_bytes=64 * 1024, kind="best-first order", digest=digest, strict_numbers=True)
+    checked_labels(labels, path)
+    return {label: rank for rank, label in enumerate(labels)}
+
+
 def read_cases(path, digest=None):
     values = read_json(path, max_bytes=64 * 1024, kind="case list", digest=digest)
     if not isinstance(values, list) or not values or not all(map(valid, values)):
@@ -139,7 +145,7 @@ def change_limit(value):
     return int(value)
 
 
-def compare(before, after, forbidden, cases=None, *, max_changed=None):
+def compare(before, after, forbidden, cases=None, *, max_changed=None, best_first=None):
     missing = sorted(before.keys() - after.keys())
     added = sorted(after.keys() - before.keys())
     shared = before.keys() & after.keys()
@@ -147,11 +153,15 @@ def compare(before, after, forbidden, cases=None, *, max_changed=None):
     for key in sorted(shared):
         if before[key] != after[key]:
             groups[before[key], after[key]].append(key)
-    transitions = [
-        {"from": a, "to": b, "count": len(ids), "ids": ids,
-         "blocked": (a, b) in forbidden}
-        for (a, b), ids in sorted(groups.items())
-    ]
+    transitions = []
+    worsened = 0
+    for (a, b), ids in sorted(groups.items()):
+        # Check observed transitions only, never materialize all ordered label pairs.
+        downgrade = best_first is not None and best_first[b] > best_first[a]
+        if downgrade:
+            worsened += len(ids)
+        transitions.append({"from": a, "to": b, "count": len(ids), "ids": ids,
+                            "blocked": downgrade or (a, b) in forbidden})
     changed = sum(t["count"] for t in transitions)
     failed = bool(missing or added or any(t["blocked"] for t in transitions))
     report = {
@@ -160,6 +170,8 @@ def compare(before, after, forbidden, cases=None, *, max_changed=None):
         "changed": changed, "missing": missing, "added": added,
         "transitions": transitions,
     }
+    if best_first is not None:
+        report["rank_changes"] = {"improved": changed - worsened, "worsened": worsened}
     if max_changed is not None:
         exceeded = changed > max_changed
         report["change_budget"] = {"max_changed": max_changed, "exceeded": exceeded}
@@ -217,6 +229,8 @@ def render(report, counts_only=False):
     for side, mismatches in report.get("inventory", {}).items():
         for kind in ("missing", "unexpected"):
             coverage(f"inventory {side} ", kind, mismatches)
+    if "rank_changes" in report:
+        print("rank changes: improved {improved} | worsened {worsened}".format(**report["rank_changes"]))
     if "change_budget" in report:
         budget = report["change_budget"]
         status = "BLOCK" if budget["exceeded"] else "within limit"
@@ -269,6 +283,8 @@ def main():
                         help="restrict both runs and rules to a JSON array of labels")
     parser.add_argument("--policy", type=Path, action="append", metavar="FILE",
                         help="read both labels and deny rules from a JSON file")
+    parser.add_argument("--best-first", type=Path, action="append", metavar="FILE",
+                        help="fail on downgrades using a reviewed JSON array of labels, best to worst (64 KiB max)")
     parser.add_argument("--cases", type=Path, action="append", metavar="FILE",
                         help="require both runs to match a JSON array of case IDs")
     parser.add_argument("--max-changed", type=change_limit, action="append", metavar="N",
@@ -300,6 +316,11 @@ def main():
         parser.error("provide --max-changed only once")
     if args.policy and (args.labels or args.deny):
         parser.error("--policy cannot be combined with --labels or --deny")
+    if args.best_first:
+        if len(args.best_first) != 1:
+            parser.error("provide --best-first only once")
+        if args.policy or args.labels or args.deny:
+            parser.error("--best-first cannot be combined with --policy, --labels or --deny")
     digests = {}
 
     def digest_for(role):
@@ -310,7 +331,11 @@ def main():
 
     try:
         saved = read_saved_report(args.verify[0]) if args.verify else None
-        if args.policy:
+        ranks = None
+        if args.best_first:
+            ranks = read_best_first(args.best_first[0], digest_for("best_first"))
+            allowed, forbidden = set(ranks), set()
+        elif args.policy:
             if len(args.policy) != 1:
                 parser.error("provide --policy only once")
             allowed, forbidden = read_policy(args.policy[0], digest_for("policy"))
@@ -333,7 +358,7 @@ def main():
             before = read_run(args.baseline, allowed, digest_for("baseline"))
             after = read_run(args.candidate, allowed, digest_for("candidate"))
         report = compare(before, after, forbidden, cases,
-                         max_changed=args.max_changed[0] if args.max_changed else None)
+                         max_changed=args.max_changed[0] if args.max_changed else None, best_first=ranks)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if args.audit:
